@@ -12,7 +12,7 @@ class User {
     }
 
     public static function authenticate(string $email, string $pass): ?array {
-        $stmt = Database::getConnection()->prepare("SELECT id, password FROM users WHERE email=?");
+        $stmt = Database::getConnection()->prepare("SELECT id, name, email, password FROM users WHERE email=?");
         $stmt->bind_param('s', $email);
         $stmt->execute();
         $u = $stmt->get_result()->fetch_assoc();

@@ -9,6 +9,7 @@ services:
     volumes:
       - ./public:/var/www/html
       - ./src:/var/www/src
+      - ./tests:/var/www/tests
     environment:
       DB_HOST: db
       DB_NAME: appDB
