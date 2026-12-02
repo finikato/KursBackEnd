@@ -81,81 +81,93 @@ class GameMailSystem {
         return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     }
 
-    public function claimReward(int $messageId, int $userId): array {
+    public function claimReward(int $messageId, int $userId): array { #метод получения наград из письма
+        #проверяем, существует ли письмо, что оно принадлежит этому пользователю и ещё не получено
         $stmt = $this->db->prepare("SELECT * FROM mail_messages WHERE id = ? AND receiver_id = ? AND is_claimed = FALSE");
-        $stmt->bind_param('ii', $messageId, $userId);
-        $stmt->execute();
+        $stmt->bind_param('ii', $messageId, $userId); #подставляем параметры в запрос
+        $stmt->execute(); #выполняем запрос
+        #если база данных не вернула ни одной строки - возвращаем ошибку
         if (!$stmt->get_result()->fetch_assoc()) return ['error' => 'Награда уже получена'];
-
+        
+        #получаем список наград, прикреплённых к письму
         $stmtR = $this->db->prepare("SELECT r.* FROM reward_templates r JOIN mail_attachments a ON r.id = a.reward_id WHERE a.message_id = ?");
-        $stmtR->bind_param('i', $messageId);
-        $stmtR->execute();
-        $rewards = $stmtR->get_result()->fetch_all(MYSQLI_ASSOC);
-        if (empty($rewards)) return ['error' => 'Нет вложений'];
+        $stmtR->bind_param('i', $messageId); #подставляем параметры в запрос
+        $stmtR->execute(); #выполняем запрос
+        $rewards = $stmtR->get_result()->fetch_all(MYSQLI_ASSOC);#сохраняем все найденные награды в массив
+        if (empty($rewards)) return ['error' => 'Нет вложений'];#если вложений нет - возвращаем ошибку
 
-        $this->db->begin_transaction();
+        $this->db->begin_transaction(); #начинаем транзакцию
         try {
+            #инициализируем переменные для подсчёта суммы золота, опыта и списка предметов
             $totalGold = 0; $totalExp = 0; $items = [];
-            foreach ($rewards as $r) {
+            foreach ($rewards as $r) {#перебираем каждую награду и брибавляем её к общей сумме
                 if ($r['type'] === 'gold') $totalGold += $r['amount'];
                 if ($r['type'] === 'exp') $totalExp += $r['amount'];
                 if ($r['type'] === 'item') $items[] = $r['name'];
             }
 
+            #если есть золото к начислению, обновляем баланс пользователя в БД.
             if ($totalGold > 0) {
                 $stmtG = $this->db->prepare("UPDATE users SET gold = gold + ? WHERE id = ?");
                 $stmtG->bind_param('ii', $totalGold, $userId);
                 $stmtG->execute();
             }
             
+            #если есть опыт к начислению, запускаем логику повышения уровня
             if ($totalExp > 0) {
+                # получаем текущий уровень и опыт пользователя
                 $stmtU = $this->db->prepare("SELECT level, exp FROM users WHERE id = ?");
                 $stmtU->bind_param('i', $userId);
                 $stmtU->execute();
                 $ud = $stmtU->get_result()->fetch_assoc();
                 
+                #приводим к целым числам для безопасного расчета
                 $lvl = (int)$ud['level'];
-                $exp = (int)$ud['exp'] + $totalExp;
-                $needed = round(100 * pow(1.2, $lvl - 1));
+                $exp = (int)$ud['exp'] + $totalExp; #новый общий опыт
+                $needed = round(100 * pow(1.2, $lvl - 1)); #кол-во опыта на следующий луч
                 
-                while ($exp >= $needed) {
-                    $exp -= $needed;
-                    $lvl++;
-                    $needed = round(100 * pow(1.2, $lvl - 1));
+                while ($exp >= $needed) { #пока накопленного уровня хватает для повышения уровня
+                    $exp -= $needed; #вычитаем порог сгоревшего уровня
+                    $lvl++; #повышаем уровень
+                    $needed = round(100 * pow(1.2, $lvl - 1)); #рассчитываем порог для нового уровня
                 }
                 
+                #записываем обновленный уровень и остаток опыта в БД
                 $stmtUpd = $this->db->prepare("UPDATE users SET level = ?, exp = ? WHERE id = ?");
-                $stmtUpd->bind_param('iii', $lvl, $exp, $userId);
-                $stmtUpd->execute();
+                $stmtUpd->bind_param('iii', $lvl, $exp, $userId); #подставляем параметры
+                $stmtUpd->execute(); #выполняем запрос
             }
 
-            if (!empty($items)) {
+            if (!empty($items)) { #если есть предметы, добавляем в инвентарь
                 foreach ($rewards as $r) {
-                    if ($r['type'] === 'item') {
+                    if ($r['type'] === 'item') {#если предмет уже есть в инвентаре, увеличиваем его количество, иначе создаем новую запись
                         $stmtInv = $this->db->prepare("
                             INSERT INTO user_inventory (user_id, item_name, quantity) 
                             VALUES (?, ?, ?) 
                             ON DUPLICATE KEY UPDATE quantity = quantity + VALUES(quantity)
                         ");
-                        $stmtInv->bind_param('isi', $userId, $r['name'], $r['amount']);
-                        $stmtInv->execute();
+                        $stmtInv->bind_param('isi', $userId, $r['name'], $r['amount']); #подставляем параметры в запрос
+                        $stmtInv->execute(); #выполняем запрос
                     }
                 }
             }
 
+            #отмечаем письмо как прочитанное и полученное, чтобы его нельзя было получить повторно.
             $stmtC = $this->db->prepare("UPDATE mail_messages SET is_claimed = TRUE, is_read = TRUE WHERE id = ?");
-            $stmtC->bind_param('i', $messageId);
-            $stmtC->execute();
+            $stmtC->bind_param('i', $messageId); #подставляем параметры в запрос
+            $stmtC->execute(); #выполняем запрос
 
+            #Фиксация транзакции. Если скрипт дошел до этой строки без ошибок, все изменения сохраняются в БД
             $this->db->commit();
             
+            #формируем сообщение об успешном получении наград для пользователя
             $msg = "Получено: ";
             if ($totalGold > 0) $msg .= "{$totalGold} золота; ";
             if ($totalExp > 0) $msg .= "{$totalExp} опыта; ";
             if (!empty($items)) $msg .= implode(', ', $items);
-
             return ['success' => $msg];
-        } catch (\Exception $e) {
+        } catch (\Exception $e) {#если во время выполнения блока try произошла ошибка
+            //откатываем все изменения, чтобы не было потери наград
             $this->db->rollback();
             return ['error' => 'Ошибка начисления'];
         }

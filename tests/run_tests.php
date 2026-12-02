@@ -9,7 +9,7 @@ use Core\Database;
 use Models\User;
 use Models\GameMailSystem;
 
-echo "Запуск Юнит-тестов\n\n";
+echo "Запуск интеграционных тестов\n\n";
 
 $db = Database::getConnection();
 $mailSystem = new GameMailSystem();

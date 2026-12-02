@@ -51,7 +51,6 @@ class ProfileController {
             else {
                 $finfo = finfo_open(FILEINFO_MIME_TYPE);
                 $mime = finfo_file($finfo, $file['tmp_name']);
-                finfo_close($finfo);
 
                 $allowedMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
                 
